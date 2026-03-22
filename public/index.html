@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Claudian Board</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <h1>Claudian</h1>
+      <select id="project-select">
+        <option value="">Select project...</option>
+      </select>
+    </div>
+    <div class="header-right">
+      <div class="filter-group">
+        <select id="epic-filter">
+          <option value="">All epics</option>
+        </select>
+        <select id="assignee-filter">
+          <option value="">All assignees</option>
+        </select>
+      </div>
+      <button id="reviews-btn" class="btn btn-warn" title="Pending human reviews">
+        Reviews <span id="review-count" class="badge">0</span>
+      </button>
+      <button id="add-task-btn" class="btn btn-primary" title="Create task" disabled>+ Task</button>
+      <button id="refresh-btn" class="btn" title="Refresh board">Refresh</button>
+    </div>
+  </header>
+
+  <!-- Create task modal -->
+  <div id="create-overlay" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 style="margin:0">New Task</h2>
+        <button class="modal-close" id="create-close">&times;</button>
+      </div>
+      <div class="create-form">
+        <input id="create-title" type="text" placeholder="Title" />
+        <textarea id="create-description" placeholder="Description..." rows="3"></textarea>
+        <div class="create-row">
+          <select id="create-type">
+            <option value="task">Task</option>
+            <option value="bug">Bug</option>
+            <option value="story">Story</option>
+            <option value="spike">Spike</option>
+            <option value="subtask">Subtask</option>
+          </select>
+          <select id="create-priority">
+            <option value="medium" selected>Medium</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="low">Low</option>
+          </select>
+          <select id="create-epic">
+            <option value="">No epic</option>
+          </select>
+        </div>
+        <div class="create-row">
+          <input id="create-assignee" type="text" placeholder="Assignee" />
+          <select id="create-status">
+            <option value="backlog">Backlog</option>
+            <option value="todo">To Do</option>
+          </select>
+        </div>
+        <button id="create-submit" class="btn btn-primary" style="align-self:flex-end">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <main id="board" class="board"></main>
+
+  <!-- Task detail modal -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="modal" id="task-modal">
+      <div class="modal-header">
+        <span id="modal-key" class="task-key"></span>
+        <span id="modal-type" class="task-type-badge"></span>
+        <span id="modal-priority" class="priority-badge"></span>
+        <button class="modal-close" id="modal-close">&times;</button>
+      </div>
+      <div id="modal-title-row" class="editable-row">
+        <h2 id="modal-title-display"></h2>
+        <button class="edit-pen" id="edit-title-btn" title="Edit">&#9998;</button>
+      </div>
+      <div id="modal-title-edit" class="editable-edit hidden">
+        <input id="modal-title-input" class="editable-input" />
+        <button class="edit-confirm" id="edit-title-save">&#10003;</button>
+        <button class="edit-cancel" id="edit-title-cancel">&#10005;</button>
+      </div>
+      <div id="modal-actions" class="modal-actions">
+        <select id="modal-status">
+          <option value="backlog">Backlog</option>
+          <option value="todo">To Do</option>
+          <option value="in_progress">In Progress</option>
+          <option value="review">Review</option>
+          <option value="qa">QA</option>
+          <option value="done">Done</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+        <input id="modal-assignee" type="text" placeholder="Assignee" />
+        <select id="modal-priority-select">
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+        <button id="modal-save" class="btn btn-primary">Save</button>
+      </div>
+      <div id="modal-meta" class="modal-meta"></div>
+      <div id="modal-desc-row" class="editable-row">
+        <div id="modal-desc-display" class="desc-display"></div>
+        <button class="edit-pen" id="edit-desc-btn" title="Edit">&#9998;</button>
+      </div>
+      <div id="modal-desc-edit" class="editable-edit hidden">
+        <textarea id="modal-desc-input" class="editable-textarea" rows="4" placeholder="Add a description..."></textarea>
+        <div class="edit-actions">
+          <button class="edit-confirm" id="edit-desc-save">&#10003;</button>
+          <button class="edit-cancel" id="edit-desc-cancel">&#10005;</button>
+        </div>
+      </div>
+      <div id="modal-subtasks" class="modal-subtasks hidden"></div>
+      <div id="modal-attachments" class="modal-attachments hidden"></div>
+      <div class="attachment-upload">
+        <label class="btn" for="attachment-input">Attach file</label>
+        <input id="attachment-input" type="file" hidden />
+        <span id="attachment-status" class="text-muted"></span>
+      </div>
+      <div id="modal-comments" class="modal-comments"></div>
+      <div class="comment-form">
+        <input id="comment-author" type="text" placeholder="Your name" />
+        <textarea id="comment-body" placeholder="Add a comment..." rows="2"></textarea>
+        <button id="comment-submit" class="btn">Comment</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reviews panel -->
+  <div id="reviews-panel" class="reviews-panel hidden">
+    <div class="reviews-header">
+      <h2>Pending Human Reviews</h2>
+      <button id="reviews-close" class="modal-close">&times;</button>
+    </div>
+    <div id="reviews-list" class="reviews-list"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
