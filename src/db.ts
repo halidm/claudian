@@ -28,6 +28,7 @@ function migrate(db: Database.Database): void {
       key TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
       description TEXT,
+      agent_lifecycle_mode TEXT NOT NULL DEFAULT 'orchestrator_owned' CHECK (agent_lifecycle_mode IN ('orchestrator_owned', 'agent_owned')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -104,7 +105,7 @@ function migrate(db: Database.Database): void {
       parent_agent_id TEXT,
       name TEXT NOT NULL,
       role TEXT,
-      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'waiting', 'done', 'error')),
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'waiting', 'blocked', 'done', 'error')),
       progress TEXT,
       model TEXT,
       tokens INTEGER,
@@ -120,6 +121,29 @@ function migrate(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_agents_task ON task_agents(task_id);
     CREATE INDEX IF NOT EXISTS idx_agents_parent ON task_agents(parent_agent_id);
+
+    CREATE TABLE IF NOT EXISTS project_agents (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL,
+      parent_agent_id TEXT,
+      name TEXT NOT NULL,
+      role TEXT,
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'waiting', 'blocked', 'done', 'error')),
+      progress TEXT,
+      model TEXT,
+      tokens INTEGER,
+      tool_uses INTEGER,
+      duration_ms INTEGER,
+      cost REAL,
+      external_task_id TEXT,
+      output_ref TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (project_id, agent_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_project_agents_project ON project_agents(project_id);
 
     CREATE TABLE IF NOT EXISTS agent_events (
       id TEXT PRIMARY KEY,
@@ -141,6 +165,11 @@ function migrate(db: Database.Database): void {
     external_task_id: "TEXT",
     output_ref: "TEXT",
   });
+  ensureColumns(db, "projects", {
+    agent_lifecycle_mode: "TEXT NOT NULL DEFAULT 'orchestrator_owned'",
+  });
+  // Rebuild task_agents once if its CHECK predates the 'blocked' status.
+  ensureAgentStatus(db);
 
   // Track sequence numbers per project for task keys
   db.exec(`
@@ -157,6 +186,48 @@ function ensureColumns(db: Database.Database, table: string, cols: Record<string
   for (const [name, type] of Object.entries(cols)) {
     if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
+}
+
+// SQLite can't ALTER a CHECK constraint, so rebuild task_agents once if it predates 'blocked'.
+// Ids are preserved, so agent_events foreign keys stay valid; we disable FK enforcement during
+// the swap so DROP TABLE doesn't cascade-delete the event history.
+function ensureAgentStatus(db: Database.Database): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='task_agents'").get() as { sql: string } | undefined;
+  if (!row || row.sql.includes("'blocked'")) return;
+  db.pragma("foreign_keys = OFF");
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE task_agents_new (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        parent_agent_id TEXT,
+        name TEXT NOT NULL,
+        role TEXT,
+        status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'waiting', 'blocked', 'done', 'error')),
+        progress TEXT,
+        model TEXT,
+        tokens INTEGER,
+        tool_uses INTEGER,
+        duration_ms INTEGER,
+        cost REAL,
+        external_task_id TEXT,
+        output_ref TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (task_id, agent_id)
+      );
+      INSERT INTO task_agents_new SELECT
+        id, task_id, agent_id, parent_agent_id, name, role, status, progress, model,
+        tokens, tool_uses, duration_ms, cost, external_task_id, output_ref, created_at, updated_at
+      FROM task_agents;
+      DROP TABLE task_agents;
+      ALTER TABLE task_agents_new RENAME TO task_agents;
+      CREATE INDEX IF NOT EXISTS idx_agents_task ON task_agents(task_id);
+      CREATE INDEX IF NOT EXISTS idx_agents_parent ON task_agents(parent_agent_id);
+    `);
+  })();
+  db.pragma("foreign_keys = ON");
 }
 
 export function nextTaskKey(db: Database.Database, projectId: string): string {

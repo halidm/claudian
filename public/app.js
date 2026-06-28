@@ -33,6 +33,7 @@ const AGENT_STATUS = {
   running: { label: 'running', color: 'var(--success)' },
   idle: { label: 'idle', color: 'var(--text-muted)' },
   waiting: { label: 'waiting', color: 'var(--warning)' },
+  blocked: { label: 'blocked', color: 'var(--col-qa)' },
   done: { label: 'done', color: 'var(--accent)' },
   error: { label: 'error', color: 'var(--danger)' },
 };

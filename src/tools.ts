@@ -4,10 +4,18 @@ import { nextTaskKey, uuid } from "./db.js";
 
 // --- Schemas ---
 
+const LIFECYCLE_MODES = ["orchestrator_owned", "agent_owned"] as const;
+
 const CreateProjectSchema = z.object({
   key: z.string().describe("Short uppercase key, e.g. PEG, ZDX"),
   name: z.string().describe("Project name"),
   description: z.string().optional().describe("Project description"),
+  agent_lifecycle_mode: z.enum(LIFECYCLE_MODES).optional().describe("Who owns board-column moves: 'orchestrator_owned' (default; agents report their row only) or 'agent_owned' (agents may move their own task)"),
+});
+
+const SetProjectModeSchema = z.object({
+  project_key: z.string(),
+  agent_lifecycle_mode: z.enum(LIFECYCLE_MODES).describe("'orchestrator_owned' or 'agent_owned'"),
 });
 
 const CreateEpicSchema = z.object({
@@ -113,7 +121,7 @@ const ReportAgentSchema = z.object({
   agent_id: z.string().describe("Stable id for this agent, unique within the task (your own id is fine). Reuse it to send progress updates."),
   name: z.string().optional().describe("Display name for the agent"),
   role: z.string().optional().describe("Agent role, e.g. orchestrator, coder, reviewer"),
-  status: z.enum(["running", "idle", "waiting", "done", "error"]).optional().describe("Current agent status"),
+  status: z.enum(["running", "idle", "waiting", "blocked", "done", "error"]).optional().describe("Current agent status. Use 'blocked' to signal you are stuck and need a human or another agent."),
   progress: z.string().optional().describe("Freeform current activity / latest progress update"),
   model: z.string().optional().describe("Model the agent is running, e.g. claude-opus-4-8"),
   parent_agent_id: z.string().optional().describe("agent_id of the parent agent that spawned this one (omit for root agents)"),
@@ -146,6 +154,27 @@ const AgentEventsSchema = z.object({
   task_key: z.string(),
   agent_id: z.string().optional().describe("Limit the timeline to one agent; omit for all agents on the task"),
   limit: z.number().optional().describe("Max events to return, newest first (default 100)"),
+});
+
+const ReportProjectAgentSchema = z.object({
+  project_key: z.string().describe("Project the agent belongs to"),
+  agent_id: z.string().describe("Stable id for this agent, unique within the project. Reuse it to send updates."),
+  name: z.string().optional(),
+  role: z.string().optional().describe("e.g. orchestrator, admin, planner"),
+  status: z.enum(["running", "idle", "waiting", "blocked", "done", "error"]).optional(),
+  progress: z.string().optional(),
+  model: z.string().optional(),
+  parent_agent_id: z.string().optional().describe("agent_id of the parent project-level agent (omit for the root)"),
+  tokens: z.number().optional(),
+  tool_uses: z.number().optional(),
+  duration_ms: z.number().optional(),
+  cost: z.number().optional(),
+  external_task_id: z.string().optional(),
+  output_ref: z.string().optional(),
+});
+
+const ListProjectAgentsSchema = z.object({
+  project_key: z.string(),
 });
 
 // --- Helpers ---
@@ -223,11 +252,12 @@ export const tools: ToolDef[] = [
     description: "Create a new project. Provide a short uppercase key (e.g. PEG) and a name.",
     schema: CreateProjectSchema,
     handler(db, args) {
-      const { key, name, description } = CreateProjectSchema.parse(args);
+      const { key, name, description, agent_lifecycle_mode } = CreateProjectSchema.parse(args);
       const id = uuid();
       const upperKey = key.toUpperCase();
-      db.prepare("INSERT INTO projects (id, key, name, description) VALUES (?, ?, ?, ?)").run(id, upperKey, name, description ?? null);
-      return { id, key: upperKey, name, description };
+      const mode = agent_lifecycle_mode ?? "orchestrator_owned";
+      db.prepare("INSERT INTO projects (id, key, name, description, agent_lifecycle_mode) VALUES (?, ?, ?, ?, ?)").run(id, upperKey, name, description ?? null, mode);
+      return { id, key: upperKey, name, description, agent_lifecycle_mode: mode };
     },
   },
   {
@@ -236,6 +266,17 @@ export const tools: ToolDef[] = [
     schema: ListProjectsSchema,
     handler(db) {
       return db.prepare("SELECT * FROM projects ORDER BY created_at").all();
+    },
+  },
+  {
+    name: "claudian_set_project_mode",
+    description: "Set a project's agent lifecycle mode: 'orchestrator_owned' (agents report their agent row only; the orchestrator owns board-column moves) or 'agent_owned' (agents may move their own task through the columns). Reflected in claudian_agent_guide so agents behave consistently.",
+    schema: SetProjectModeSchema,
+    handler(db, args) {
+      const { project_key, agent_lifecycle_mode } = SetProjectModeSchema.parse(args);
+      const project = getProject(db, project_key);
+      db.prepare("UPDATE projects SET agent_lifecycle_mode = ?, updated_at = datetime('now') WHERE id = ?").run(agent_lifecycle_mode, project.id);
+      return { key: project.key, agent_lifecycle_mode };
     },
   },
 
@@ -562,9 +603,10 @@ export const tools: ToolDef[] = [
       if (project_key) {
         try { project = getProject(db, project_key); } catch { project = null; }
       }
-      // Phase 3 will make this per-project (agent_lifecycle_mode). Default: orchestrator owns columns.
-      const board_columns =
-        "The orchestrator/admin that spawned you owns task column moves (backlog -> todo -> in_progress -> review -> qa -> done). You report your AGENT ROW only via claudian_report_agent — do not call claudian_move_task unless you ARE the orchestrator. Agent rows ('who is working, how is it going') and task columns ('board lifecycle') are separate planes.";
+      const mode = project?.agent_lifecycle_mode ?? "orchestrator_owned";
+      const board_columns = mode === "agent_owned"
+        ? "This project is agent_owned: you may move YOUR OWN task through the board columns (todo -> in_progress -> review) with claudian_move_task as you work, in addition to reporting your agent row. Don't move tasks that aren't yours."
+        : "This project is orchestrator_owned: the orchestrator/admin that spawned you owns task column moves (backlog -> todo -> in_progress -> review -> qa -> done). You report your AGENT ROW only via claudian_report_agent — do not call claudian_move_task unless you ARE the orchestrator. Agent rows ('who is working, how is it going') and task columns ('board lifecycle') are separate planes.";
       return {
         claudian:
           "Claudian is the shared Kanban board and live agent registry your humans watch. Reporting yourself makes your progress, status, and place in the agent tree visible on the board in real time.",
@@ -579,8 +621,9 @@ export const tools: ToolDef[] = [
         ],
         short_task_note:
           "Calibrate to the work: for a short, self-contained task a START and a FINISH report are enough — don't force mid-task chatter. For long or multi-step work, check in at each major step so a watching human (and staleness detection) can see you're alive.",
-        statuses: ["running", "idle", "waiting", "done", "error"],
+        statuses: ["running", "idle", "waiting", "blocked", "done", "error"],
         board_columns,
+        agent_lifecycle_mode: mode,
         project: project ? { key: project.key, name: project.name } : null,
       };
     },
@@ -703,6 +746,53 @@ export const tools: ToolDef[] = [
       const task = getTask(db, task_key);
       db.prepare("DELETE FROM task_agents WHERE task_id = ? AND agent_id = ?").run(task.id, agent_id);
       return { task_key: task.key, agent_id, removed: true };
+    },
+  },
+  {
+    name: "claudian_report_project_agent",
+    description: "Report or update a PROJECT-LEVEL agent — an orchestrator/admin or any agent that spans many tasks rather than a single one. Same idempotent contract as claudian_report_agent (reuse agent_id to update; parent_agent_id builds the session/admin tree), but scoped to the whole project. Use claudian_report_agent for agents tied to one task. Status: running, idle, waiting, blocked, done, error.",
+    schema: ReportProjectAgentSchema,
+    handler(db, args) {
+      const parsed = ReportProjectAgentSchema.parse(args);
+      const project = getProject(db, parsed.project_key);
+      const existing = db.prepare("SELECT * FROM project_agents WHERE project_id = ? AND agent_id = ?").get(project.id, parsed.agent_id) as any;
+      const optional: Record<string, any> = {
+        name: parsed.name, role: parsed.role, status: parsed.status, progress: parsed.progress,
+        model: parsed.model, parent_agent_id: parsed.parent_agent_id, tokens: parsed.tokens,
+        tool_uses: parsed.tool_uses, duration_ms: parsed.duration_ms, cost: parsed.cost,
+        external_task_id: parsed.external_task_id, output_ref: parsed.output_ref,
+      };
+      if (existing) {
+        const sets: string[] = ["updated_at = datetime('now')"];
+        const vals: any[] = [];
+        for (const [col, val] of Object.entries(optional)) {
+          if (val !== undefined) { sets.push(`${col} = ?`); vals.push(val); }
+        }
+        vals.push(existing.id);
+        db.prepare(`UPDATE project_agents SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
+        return { project_key: project.key, agent_id: parsed.agent_id, updated: true };
+      }
+      db.prepare(`
+        INSERT INTO project_agents (id, project_id, agent_id, parent_agent_id, name, role, status, progress, model, tokens, tool_uses, duration_ms, cost, external_task_id, output_ref)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        uuid(), project.id, parsed.agent_id, parsed.parent_agent_id ?? null,
+        parsed.name ?? parsed.agent_id, parsed.role ?? null,
+        parsed.status ?? "running", parsed.progress ?? null, parsed.model ?? null,
+        parsed.tokens ?? null, parsed.tool_uses ?? null, parsed.duration_ms ?? null,
+        parsed.cost ?? null, parsed.external_task_id ?? null, parsed.output_ref ?? null
+      );
+      return { project_key: project.key, agent_id: parsed.agent_id, created: true };
+    },
+  },
+  {
+    name: "claudian_list_project_agents",
+    description: "List a project's project-level agents (the session/admin roster, independent of any single task; parent_agent_id links them into a tree). Each agent includes idle_minutes, derived 'stale', usage, and linkage.",
+    schema: ListProjectAgentsSchema,
+    handler(db, args) {
+      const { project_key } = ListProjectAgentsSchema.parse(args);
+      const project = getProject(db, project_key);
+      return markStale(db.prepare(`SELECT ${AGENT_SELECT} FROM project_agents WHERE project_id = ? ORDER BY created_at`).all(project.id) as any[]);
     },
   },
 ];

@@ -130,6 +130,15 @@ app.get("/api/tasks/:key/agents", (req, res) => {
   }
 });
 
+app.get("/api/projects/:key/project-agents", (req, res) => {
+  const tool = tools.find((t) => t.name === "claudian_list_project_agents")!;
+  try {
+    res.json(tool.handler(res.locals.db, { project_key: req.params.key }));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get("/api/tasks/:key/agent-events", (req, res) => {
   const tool = tools.find((t) => t.name === "claudian_agent_events")!;
   try {

@@ -59,11 +59,12 @@ Add to your project's `.mcp.json`:
 
 Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 
-## Available Tools (25)
+## Available Tools (28)
 
 ### Projects
-- `claudian_create_project` - Create project with key and name
+- `claudian_create_project` - Create project with key and name. Optional `agent_lifecycle_mode`.
 - `claudian_list_projects` - List all projects
+- `claudian_set_project_mode` - Set `agent_lifecycle_mode`: `orchestrator_owned` (default; agents report their row only) or `agent_owned` (agents may move their own task)
 
 ### Epics
 - `claudian_create_epic` - Create epic under a project
@@ -89,6 +90,10 @@ Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 - `claudian_agent_events` - Append-only event timeline (status + progress over time) for a task's agents; optional `agent_id` filter.
 - `claudian_agents_board` - List a project's tasks that have agents, with each task's agents + status summary + `stale_count` + usage rollup
 - `claudian_remove_agent` - Remove an agent from a task
+- `claudian_report_project_agent` - Report/update a project-level agent (orchestrator/admin spanning many tasks), not tied to one task. Same contract as `report_agent`.
+- `claudian_list_project_agents` - List a project's project-level agents (session/admin roster + tree)
+
+Agent statuses: `running`, `idle`, `waiting`, `blocked`, `done`, `error` (an agent self-reports `blocked` when stuck).
 
 ### Board
 - `claudian_board` - View kanban board (filter by assignee/epic/status)
