@@ -59,7 +59,7 @@ Add to your project's `.mcp.json`:
 
 Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 
-## Available Tools (24)
+## Available Tools (25)
 
 ### Projects
 - `claudian_create_project` - Create project with key and name
@@ -84,9 +84,10 @@ Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 
 ### Agents
 - `claudian_agent_guide` - Self-serve onboarding: what Claudian is + the full agent check-in protocol (when/how to report). Call on agent start. Optional `project_key` for board conventions.
-- `claudian_report_agent` - Register/update an agent on a task (status, progress, parent for tree). Idempotent on `(task, agent_id)` - reuse to push updates.
-- `claudian_list_task_agents` - List agents working on a task (flat; `parent_agent_id` links the tree). Each agent includes `idle_minutes` + derived `stale`.
-- `claudian_agents_board` - List a project's tasks that have agents, with each task's agents + status summary + `stale_count`
+- `claudian_report_agent` - Register/update an agent on a task (status, progress, parent for tree). Idempotent on `(task, agent_id)` - reuse to push updates. Optional usage (`tokens`, `tool_uses`, `duration_ms`, `cost`) and linkage (`external_task_id`, `output_ref`). Every call appends to the agent's event timeline.
+- `claudian_list_task_agents` - List agents working on a task (flat; `parent_agent_id` links the tree). Each agent includes `idle_minutes`, derived `stale`, usage, and linkage.
+- `claudian_agent_events` - Append-only event timeline (status + progress over time) for a task's agents; optional `agent_id` filter.
+- `claudian_agents_board` - List a project's tasks that have agents, with each task's agents + status summary + `stale_count` + usage rollup
 - `claudian_remove_agent` - Remove an agent from a task
 
 ### Board

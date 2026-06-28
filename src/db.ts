@@ -107,6 +107,12 @@ function migrate(db: Database.Database): void {
       status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'waiting', 'done', 'error')),
       progress TEXT,
       model TEXT,
+      tokens INTEGER,
+      tool_uses INTEGER,
+      duration_ms INTEGER,
+      cost REAL,
+      external_task_id TEXT,
+      output_ref TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE (task_id, agent_id)
@@ -114,7 +120,27 @@ function migrate(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_agents_task ON task_agents(task_id);
     CREATE INDEX IF NOT EXISTS idx_agents_parent ON task_agents(parent_agent_id);
+
+    CREATE TABLE IF NOT EXISTS agent_events (
+      id TEXT PRIMARY KEY,
+      agent_row_id TEXT NOT NULL REFERENCES task_agents(id) ON DELETE CASCADE,
+      status TEXT,
+      progress TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agent_events_agent ON agent_events(agent_row_id);
   `);
+
+  // Additively upgrade existing databases that predate the agent usage/linkage columns.
+  ensureColumns(db, "task_agents", {
+    tokens: "INTEGER",
+    tool_uses: "INTEGER",
+    duration_ms: "INTEGER",
+    cost: "REAL",
+    external_task_id: "TEXT",
+    output_ref: "TEXT",
+  });
 
   // Track sequence numbers per project for task keys
   db.exec(`
@@ -123,6 +149,14 @@ function migrate(db: Database.Database): void {
       next_val INTEGER NOT NULL DEFAULT 1
     );
   `);
+}
+
+// Idempotently add columns to an existing table (SQLite ADD COLUMN errors if it exists).
+function ensureColumns(db: Database.Database, table: string, cols: Record<string, string>): void {
+  const existing = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name));
+  for (const [name, type] of Object.entries(cols)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }
 }
 
 export function nextTaskKey(db: Database.Database, projectId: string): string {

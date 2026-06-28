@@ -11,7 +11,7 @@ Agents interact via MCP tools. Humans monitor via the web dashboard.
 - **Kanban workflow** - backlog, todo, in_progress, review, qa, done, cancelled
 - **Agent tracking** - apps report which agents are on a task (status, progress, parent/child tree); watch them live in the Agents tab, with stale-agent detection
 - **Self-onboarding** - the MCP server's `instructions` and a `claudian_agent_guide` tool teach any connecting agent the check-in protocol with zero per-project wiring
-- **MCP server** - 24 tools for agent interaction (create, move, assign, comment, review, report agents)
+- **MCP server** - 25 tools for agent interaction (create, move, assign, comment, review, report agents)
 - **Web dashboard** - drag-and-drop board with filters, task detail modal, reviews panel
 - **Human review flags** - agents can flag tasks requiring your attention
 - **Architecture decisions** - recorded directly on tasks

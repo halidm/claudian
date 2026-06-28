@@ -1046,6 +1046,15 @@ select:focus, input:focus, textarea:focus {
   color: var(--text-muted);
 }
 
+.agent-usage {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: monospace;
+  background: var(--bg);
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+
 .agent-stale-badge {
   font-size: 10px;
   font-weight: 700;

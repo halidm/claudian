@@ -46,6 +46,15 @@ function formatIdle(min) {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+function formatUsage(a) {
+  const parts = [];
+  if (a.tokens != null) parts.push(`${a.tokens >= 1000 ? (a.tokens / 1000).toFixed(1) + 'k' : a.tokens} tok`);
+  if (a.tool_uses != null) parts.push(`${a.tool_uses} tools`);
+  if (a.duration_ms != null) parts.push(`${Math.round(a.duration_ms / 1000)}s`);
+  if (a.cost != null) parts.push(`$${Number(a.cost).toFixed(2)}`);
+  return parts.join(' · ');
+}
+
 // --- API helpers ---
 
 async function api(path, opts = {}) {
@@ -455,6 +464,7 @@ function renderAgentTree(agents) {
         <span class="agent-status" style="color:${st.color}">${escapeHtml(st.label)}</span>
         ${a.stale ? `<span class="agent-stale-badge" title="${seen}">stale</span>` : ''}
         ${a.model ? `<span class="agent-model">${escapeHtml(a.model)}</span>` : ''}
+        ${formatUsage(a) ? `<span class="agent-usage">${formatUsage(a)}</span>` : ''}
         ${seen ? `<span class="agent-seen">${seen}</span>` : ''}
         ${a.progress ? `<div class="agent-progress">${escapeHtml(a.progress)}</div>` : ''}
       </div>

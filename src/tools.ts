@@ -117,6 +117,12 @@ const ReportAgentSchema = z.object({
   progress: z.string().optional().describe("Freeform current activity / latest progress update"),
   model: z.string().optional().describe("Model the agent is running, e.g. claude-opus-4-8"),
   parent_agent_id: z.string().optional().describe("agent_id of the parent agent that spawned this one (omit for root agents)"),
+  tokens: z.number().optional().describe("Cumulative tokens used by this agent so far"),
+  tool_uses: z.number().optional().describe("Cumulative tool calls made by this agent so far"),
+  duration_ms: z.number().optional().describe("Cumulative wall-clock duration of this agent in milliseconds"),
+  cost: z.number().optional().describe("Cumulative cost of this agent so far (your currency unit)"),
+  external_task_id: z.string().optional().describe("The spawning harness's own task/run id, for cross-referencing"),
+  output_ref: z.string().optional().describe("Path or URL to this agent's live transcript/log, for deep-linking"),
 });
 
 const ListTaskAgentsSchema = z.object({
@@ -134,6 +140,12 @@ const RemoveAgentSchema = z.object({
 
 const AgentGuideSchema = z.object({
   project_key: z.string().optional().describe("Optional project key, to include project-specific conventions"),
+});
+
+const AgentEventsSchema = z.object({
+  task_key: z.string(),
+  agent_id: z.string().optional().describe("Limit the timeline to one agent; omit for all agents on the task"),
+  limit: z.number().optional().describe("Max events to return, newest first (default 100)"),
 });
 
 // --- Helpers ---
@@ -160,7 +172,8 @@ function getTask(db: Database.Database, key: string) {
 // derived from updated_at (which report_agent refreshes on every call), no extra column.
 const STALE_MINUTES = parseInt(process.env.CLAUDIAN_STALE_MINUTES || "10", 10);
 
-const AGENT_SELECT = `id, agent_id, parent_agent_id, name, role, status, progress, model, created_at, updated_at,
+const AGENT_SELECT = `id, agent_id, parent_agent_id, name, role, status, progress, model,
+  tokens, tool_uses, duration_ms, cost, external_task_id, output_ref, created_at, updated_at,
   CAST((julianday('now') - julianday(updated_at)) * 1440 AS INTEGER) AS idle_minutes`;
 
 function markStale(agents: any[]) {
@@ -168,6 +181,16 @@ function markStale(agents: any[]) {
     ...a,
     stale: a.status !== "done" && a.status !== "error" && (a.idle_minutes ?? 0) >= STALE_MINUTES,
   }));
+}
+
+// Append a point to an agent's event timeline and cap it at the most recent 200.
+function recordAgentEvent(db: Database.Database, agentRowId: string, status: string | null, progress: string | null) {
+  db.prepare("INSERT INTO agent_events (id, agent_row_id, status, progress) VALUES (?, ?, ?, ?)").run(uuid(), agentRowId, status ?? null, progress ?? null);
+  db.prepare(`
+    DELETE FROM agent_events
+    WHERE agent_row_id = ?
+      AND id NOT IN (SELECT id FROM agent_events WHERE agent_row_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200)
+  `).run(agentRowId, agentRowId);
 }
 
 // Derive an epic's display status + progress from its task counts.
@@ -570,34 +593,47 @@ export const tools: ToolDef[] = [
       const parsed = ReportAgentSchema.parse(args);
       const task = getTask(db, parsed.task_key);
       const existing = db.prepare("SELECT * FROM task_agents WHERE task_id = ? AND agent_id = ?").get(task.id, parsed.agent_id) as any;
+      // Columns the caller can set/refresh on either insert or update.
+      const optional: Record<string, any> = {
+        name: parsed.name, role: parsed.role, status: parsed.status, progress: parsed.progress,
+        model: parsed.model, parent_agent_id: parsed.parent_agent_id, tokens: parsed.tokens,
+        tool_uses: parsed.tool_uses, duration_ms: parsed.duration_ms, cost: parsed.cost,
+        external_task_id: parsed.external_task_id, output_ref: parsed.output_ref,
+      };
+      let rowId: string;
+      let result: any;
       if (existing) {
+        rowId = existing.id;
         const sets: string[] = ["updated_at = datetime('now')"];
         const vals: any[] = [];
-        if (parsed.name !== undefined) { sets.push("name = ?"); vals.push(parsed.name); }
-        if (parsed.role !== undefined) { sets.push("role = ?"); vals.push(parsed.role); }
-        if (parsed.status !== undefined) { sets.push("status = ?"); vals.push(parsed.status); }
-        if (parsed.progress !== undefined) { sets.push("progress = ?"); vals.push(parsed.progress); }
-        if (parsed.model !== undefined) { sets.push("model = ?"); vals.push(parsed.model); }
-        if (parsed.parent_agent_id !== undefined) { sets.push("parent_agent_id = ?"); vals.push(parsed.parent_agent_id); }
+        for (const [col, val] of Object.entries(optional)) {
+          if (val !== undefined) { sets.push(`${col} = ?`); vals.push(val); }
+        }
         vals.push(existing.id);
         db.prepare(`UPDATE task_agents SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
-        return { task_key: task.key, agent_id: parsed.agent_id, updated: true };
+        result = { task_key: task.key, agent_id: parsed.agent_id, updated: true };
+      } else {
+        rowId = uuid();
+        db.prepare(`
+          INSERT INTO task_agents (id, task_id, agent_id, parent_agent_id, name, role, status, progress, model, tokens, tool_uses, duration_ms, cost, external_task_id, output_ref)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          rowId, task.id, parsed.agent_id, parsed.parent_agent_id ?? null,
+          parsed.name ?? parsed.agent_id, parsed.role ?? null,
+          parsed.status ?? "running", parsed.progress ?? null, parsed.model ?? null,
+          parsed.tokens ?? null, parsed.tool_uses ?? null, parsed.duration_ms ?? null,
+          parsed.cost ?? null, parsed.external_task_id ?? null, parsed.output_ref ?? null
+        );
+        result = { task_key: task.key, agent_id: parsed.agent_id, created: true };
       }
-      const id = uuid();
-      db.prepare(`
-        INSERT INTO task_agents (id, task_id, agent_id, parent_agent_id, name, role, status, progress, model)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        id, task.id, parsed.agent_id, parsed.parent_agent_id ?? null,
-        parsed.name ?? parsed.agent_id, parsed.role ?? null,
-        parsed.status ?? "running", parsed.progress ?? null, parsed.model ?? null
-      );
-      return { task_key: task.key, agent_id: parsed.agent_id, created: true };
+      // Append to the agent's timeline (effective status, plus this call's progress note).
+      recordAgentEvent(db, rowId, parsed.status ?? existing?.status ?? "running", parsed.progress ?? existing?.progress ?? null);
+      return result;
     },
   },
   {
     name: "claudian_list_task_agents",
-    description: "List all agents working on a task (flat list; parent_agent_id links them into a tree).",
+    description: "List all agents working on a task (flat list; parent_agent_id links them into a tree). Each agent includes idle_minutes, a derived 'stale' flag, and any reported usage (tokens, tool_uses, duration_ms, cost) and linkage (external_task_id, output_ref).",
     schema: ListTaskAgentsSchema,
     handler(db, args) {
       const { task_key } = ListTaskAgentsSchema.parse(args);
@@ -606,8 +642,25 @@ export const tools: ToolDef[] = [
     },
   },
   {
+    name: "claudian_agent_events",
+    description: "Get the append-only event timeline (status + progress over time) for agents on a task — useful for seeing what an agent actually did, in order. Optionally filter to one agent_id. Newest first.",
+    schema: AgentEventsSchema,
+    handler(db, args) {
+      const { task_key, agent_id, limit } = AgentEventsSchema.parse(args);
+      const task = getTask(db, task_key);
+      let sql = `SELECT ev.id, a.agent_id, a.name, ev.status, ev.progress, ev.created_at
+                 FROM agent_events ev JOIN task_agents a ON ev.agent_row_id = a.id
+                 WHERE a.task_id = ?`;
+      const params: any[] = [task.id];
+      if (agent_id) { sql += " AND a.agent_id = ?"; params.push(agent_id); }
+      sql += " ORDER BY ev.created_at DESC, ev.rowid DESC LIMIT ?";
+      params.push(limit ?? 100);
+      return db.prepare(sql).all(...params);
+    },
+  },
+  {
     name: "claudian_agents_board",
-    description: "List every task in a project that has agents working on it, each with its agents and a status summary. Powers the Agents view.",
+    description: "List every task in a project that has agents working on it, each with its agents, a status summary, a stale_count, and a usage rollup (summed tokens/tool_uses/duration_ms/cost). Powers the Agents view.",
     schema: AgentsBoardSchema,
     handler(db, args) {
       const { project_key } = AgentsBoardSchema.parse(args);
@@ -626,8 +679,17 @@ export const tools: ToolDef[] = [
         const summary: Record<string, number> = {};
         for (const a of agents) summary[a.status] = (summary[a.status] || 0) + 1;
         const stale_count = agents.filter((a) => a.stale).length;
+        const usage = agents.reduce(
+          (u, a) => ({
+            tokens: u.tokens + (a.tokens || 0),
+            tool_uses: u.tool_uses + (a.tool_uses || 0),
+            duration_ms: u.duration_ms + (a.duration_ms || 0),
+            cost: u.cost + (a.cost || 0),
+          }),
+          { tokens: 0, tool_uses: 0, duration_ms: 0, cost: 0 }
+        );
         const { id, ...rest } = t;
-        return { ...rest, agents, agent_count: agents.length, stale_count, status_summary: summary };
+        return { ...rest, agents, agent_count: agents.length, stale_count, status_summary: summary, usage };
       });
       return { project_key: project.key, project: project.name, tasks: result };
     },

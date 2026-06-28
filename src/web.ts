@@ -130,6 +130,18 @@ app.get("/api/tasks/:key/agents", (req, res) => {
   }
 });
 
+app.get("/api/tasks/:key/agent-events", (req, res) => {
+  const tool = tools.find((t) => t.name === "claudian_agent_events")!;
+  try {
+    const params: any = { task_key: req.params.key };
+    if (req.query.agent_id) params.agent_id = req.query.agent_id;
+    if (req.query.limit) params.limit = parseInt(req.query.limit as string, 10);
+    res.json(tool.handler(res.locals.db, params));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // --- Attachments ---
 
 const attachDir = path.join(DATA_DIR, "attachments");
