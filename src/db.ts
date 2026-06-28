@@ -96,6 +96,24 @@ function migrate(db: Database.Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_attachments_task ON task_attachments(task_id);
+
+    CREATE TABLE IF NOT EXISTS task_agents (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL,
+      parent_agent_id TEXT,
+      name TEXT NOT NULL,
+      role TEXT,
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'waiting', 'done', 'error')),
+      progress TEXT,
+      model TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (task_id, agent_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agents_task ON task_agents(task_id);
+    CREATE INDEX IF NOT EXISTS idx_agents_parent ON task_agents(parent_agent_id);
   `);
 
   // Track sequence numbers per project for task keys

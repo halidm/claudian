@@ -14,6 +14,37 @@ const STATUS_COLORS = Object.fromEntries(COLUMNS.map(c => [c.id, c.color]));
 
 let currentProject = null;
 let boardData = null;
+let epicsData = [];
+let currentView = 'board';
+
+// Deterministic epic color from its key — same color on borders, tags, cards.
+const EPIC_PALETTE = ['#bc8cff', '#58a6ff', '#3fb950', '#f0883e', '#f85149', '#d29922', '#39c5cf', '#db61a2'];
+function epicColor(key) {
+  if (!key) return 'var(--border)';
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  return EPIC_PALETTE[h % EPIC_PALETTE.length];
+}
+
+const EPIC_STATUS_LABELS = { empty: 'No tasks', todo: 'To Do', in_progress: 'In Progress', done: 'Done' };
+const EPIC_STATUS_COLUMN = { empty: 'backlog', todo: 'todo', in_progress: 'in_progress', done: 'done' };
+
+const AGENT_STATUS = {
+  running: { label: 'running', color: 'var(--success)' },
+  idle: { label: 'idle', color: 'var(--text-muted)' },
+  waiting: { label: 'waiting', color: 'var(--warning)' },
+  done: { label: 'done', color: 'var(--accent)' },
+  error: { label: 'error', color: 'var(--danger)' },
+};
+
+function formatIdle(min) {
+  if (min == null) return '';
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min}m ago`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
 
 // --- API helpers ---
 
@@ -39,8 +70,19 @@ async function init() {
   document.getElementById('project-select').addEventListener('change', (e) => {
     currentProject = e.target.value || null;
     document.getElementById('add-task-btn').disabled = !currentProject;
-    loadBoard();
-    loadEpics();
+    boardData = null;
+    refreshActiveView();
+  });
+
+  // Tab navigation
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => switchView(tab.dataset.view));
+  });
+
+  // Epic detail modal
+  document.getElementById('epic-modal-close').addEventListener('click', closeEpicModal);
+  document.getElementById('epic-overlay').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeEpicModal();
   });
   document.getElementById('add-task-btn').addEventListener('click', openCreateModal);
   document.getElementById('create-close').addEventListener('click', closeCreateModal);
@@ -50,7 +92,7 @@ async function init() {
   document.getElementById('create-submit').addEventListener('click', submitCreateTask);
   document.getElementById('epic-filter').addEventListener('change', () => loadBoard());
   document.getElementById('assignee-filter').addEventListener('change', () => loadBoard());
-  document.getElementById('refresh-btn').addEventListener('click', () => loadBoard());
+  document.getElementById('refresh-btn').addEventListener('click', () => refreshActiveView());
   document.getElementById('reviews-btn').addEventListener('click', toggleReviewsPanel);
   document.getElementById('reviews-close').addEventListener('click', toggleReviewsPanel);
   document.getElementById('modal-close').addEventListener('click', closeModal);
@@ -87,9 +129,26 @@ async function init() {
 
   // Auto-refresh every 10s
   setInterval(() => {
-    if (currentProject) loadBoard();
+    refreshActiveView();
     loadReviewCount();
   }, 10000);
+}
+
+// --- View switching ---
+
+function switchView(view) {
+  currentView = view;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  document.getElementById('board').classList.toggle('hidden', view !== 'board');
+  document.getElementById('epics-view').classList.toggle('hidden', view !== 'epics');
+  document.getElementById('agents-view').classList.toggle('hidden', view !== 'agents');
+  refreshActiveView();
+}
+
+async function refreshActiveView() {
+  await loadEpics(); // refreshes epicsData (+ renders epics view / board epic cards)
+  if (currentView === 'board') loadBoard();
+  else if (currentView === 'agents') loadAgentsView();
 }
 
 async function loadProjects() {
@@ -106,17 +165,24 @@ async function loadProjects() {
 
 async function loadEpics() {
   const sel = document.getElementById('epic-filter');
+  const currentFilter = sel.value;
   sel.innerHTML = '<option value="">All epics</option>';
-  if (!currentProject) return;
-  try {
-    const epics = await api(`/api/projects/${currentProject}/epics`);
-    for (const e of epics) {
-      const opt = document.createElement('option');
-      opt.value = e.key;
-      opt.textContent = `${e.key} - ${e.name}`;
-      sel.appendChild(opt);
-    }
-  } catch {}
+  if (!currentProject) {
+    epicsData = [];
+  } else {
+    try {
+      epicsData = await api(`/api/projects/${currentProject}/epics`);
+      for (const e of epicsData) {
+        const opt = document.createElement('option');
+        opt.value = e.key;
+        opt.textContent = `${e.key} - ${e.name}`;
+        if (e.key === currentFilter) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    } catch { epicsData = []; }
+  }
+  if (currentView === 'epics') renderEpicsView();
+  if (currentView === 'board' && boardData) renderBoard(boardData);
 }
 
 async function loadBoard() {
@@ -200,11 +266,20 @@ function renderBoard(data) {
       }
     });
 
+    // Epic cards roll up into the column matching their derived status (unless an epic filter is active).
+    const epicFilterActive = !!document.getElementById('epic-filter').value;
+    const epicsForCol = epicFilterActive ? [] : epicsData.filter(
+      (e) => (EPIC_STATUS_COLUMN[e.derived_status] || 'backlog') === col.id
+    );
+    for (const epic of epicsForCol) {
+      body.appendChild(renderEpicCard(epic));
+    }
+
     for (const task of tasks) {
       body.appendChild(renderCard(task));
     }
 
-    if (tasks.length === 0) {
+    if (tasks.length === 0 && epicsForCol.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
       empty.textContent = 'No tasks';
@@ -220,6 +295,11 @@ function renderCard(task) {
   const card = document.createElement('div');
   card.className = 'card';
   card.draggable = true;
+
+  if (task.epic_key) {
+    card.classList.add('has-epic');
+    card.style.borderTopColor = epicColor(task.epic_key);
+  }
 
   card.addEventListener('dragstart', (e) => {
     e.dataTransfer.setData('text/plain', task.key);
@@ -242,12 +322,197 @@ function renderCard(task) {
     <div class="card-footer">
       <div class="card-labels">
         ${task.requires_human_review ? '<span class="human-review-flag">NEEDS REVIEW</span>' : ''}
-        ${task.epic_key ? `<span class="label-tag">${task.epic_key}</span>` : ''}
+        ${task.epic_key ? `<span class="epic-tag" style="--epic-c:${epicColor(task.epic_key)}" title="${escapeHtml(task.epic_name || task.epic_key)}">${task.epic_key}</span>` : ''}
       </div>
-      ${task.assignee ? `<span class="assignee-badge">${escapeHtml(task.assignee)}</span>` : ''}
+      <div class="card-footer-right">
+        ${task.agent_count ? `<span class="agent-indicator" title="${task.agent_count} agent(s) working">&#9679; ${task.agent_count}</span>` : ''}
+        ${task.assignee ? `<span class="assignee-badge">${escapeHtml(task.assignee)}</span>` : ''}
+      </div>
     </div>
   `;
   return card;
+}
+
+// --- Epics ---
+
+function renderEpicCard(epic) {
+  const c = epicColor(epic.key);
+  const card = document.createElement('div');
+  card.className = 'epic-card';
+  card.style.borderLeftColor = c;
+  card.addEventListener('click', () => openEpicModal(epic.key));
+  const pct = Math.round((epic.progress || 0) * 100);
+  card.innerHTML = `
+    <div class="epic-card-head">
+      <span class="epic-badge" style="--epic-c:${c}">EPIC</span>
+      <span class="task-key">${epic.key}</span>
+    </div>
+    <div class="epic-card-name">${escapeHtml(epic.name)}</div>
+    <div class="epic-progress"><div class="epic-progress-fill" style="width:${pct}%;background:${c}"></div></div>
+    <div class="epic-card-meta">${epic.done_count || 0}/${epic.total || 0} done &middot; ${EPIC_STATUS_LABELS[epic.derived_status]}</div>
+  `;
+  return card;
+}
+
+function renderEpicsView() {
+  const view = document.getElementById('epics-view');
+  if (!currentProject) {
+    view.innerHTML = '<div class="empty-state">Select a project to view epics</div>';
+    return;
+  }
+  if (!epicsData.length) {
+    view.innerHTML = '<div class="empty-state">No epics in this project</div>';
+    return;
+  }
+  view.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'epics-grid';
+  for (const epic of epicsData) grid.appendChild(renderEpicCard(epic));
+  view.appendChild(grid);
+}
+
+async function openEpicModal(epicKey) {
+  const epic = epicsData.find((e) => e.key === epicKey);
+  if (!epic) return;
+  const c = epicColor(epic.key);
+  document.getElementById('epic-modal-key').textContent = epic.key;
+  const pill = document.getElementById('epic-modal-status');
+  pill.textContent = EPIC_STATUS_LABELS[epic.derived_status];
+  pill.style.background = c;
+  document.getElementById('epic-modal-name').textContent = epic.name;
+  document.getElementById('epic-modal-bar').style.width = Math.round((epic.progress || 0) * 100) + '%';
+  document.getElementById('epic-modal-bar').style.background = c;
+  document.getElementById('epic-modal-count').textContent = `${epic.done_count || 0} of ${epic.total || 0} tasks done`;
+  const tasksEl = document.getElementById('epic-modal-tasks');
+  tasksEl.innerHTML = '<div class="empty-state">Loading…</div>';
+  document.getElementById('epic-overlay').classList.remove('hidden');
+
+  try {
+    const data = await api(`/api/projects/${currentProject}/board?epic_key=${encodeURIComponent(epic.key)}`);
+    tasksEl.innerHTML = '';
+    let any = false;
+    for (const col of COLUMNS) {
+      const tasks = data.board[col.id] || [];
+      if (!tasks.length) continue;
+      any = true;
+      const group = document.createElement('div');
+      group.className = 'epic-task-group';
+      group.innerHTML = `<h4><span class="column-dot" style="background:${col.color}"></span>${col.label} (${tasks.length})</h4>`;
+      for (const t of tasks) {
+        const row = document.createElement('div');
+        row.className = 'epic-task-row';
+        row.innerHTML = `
+          <span class="task-key">${t.key}</span>
+          <span class="epic-task-title">${escapeHtml(t.title)}</span>
+          ${t.assignee ? `<span class="assignee-badge">${escapeHtml(t.assignee)}</span>` : ''}
+        `;
+        row.addEventListener('click', () => { closeEpicModal(); openTaskModal(t.key); });
+        group.appendChild(row);
+      }
+      tasksEl.appendChild(group);
+    }
+    if (!any) tasksEl.innerHTML = '<div class="empty-state">No tasks in this epic yet</div>';
+  } catch (err) {
+    tasksEl.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function closeEpicModal() {
+  document.getElementById('epic-overlay').classList.add('hidden');
+}
+
+// --- Agents ---
+
+function buildAgentTree(agents) {
+  const byId = new Map(agents.map((a) => [a.agent_id, a]));
+  const children = new Map();
+  const roots = [];
+  for (const a of agents) {
+    const pid = a.parent_agent_id;
+    if (pid && pid !== a.agent_id && byId.has(pid)) {
+      if (!children.has(pid)) children.set(pid, []);
+      children.get(pid).push(a);
+    } else {
+      roots.push(a);
+    }
+  }
+  return { roots, children };
+}
+
+function renderAgentTree(agents) {
+  if (!agents || !agents.length) return '<div class="empty-state">No agents</div>';
+  const { roots, children } = buildAgentTree(agents);
+  function node(a, depth) {
+    const st = AGENT_STATUS[a.status] || { label: a.status, color: 'var(--text-muted)' };
+    const kids = children.get(a.agent_id) || [];
+    const dotCls = a.stale ? 'agent-dot' : (a.status === 'running' ? 'agent-dot pulse' : 'agent-dot');
+    const seen = a.idle_minutes != null ? `last seen ${formatIdle(a.idle_minutes)}` : '';
+    return `
+      <div class="agent-row${a.stale ? ' stale' : ''}" style="padding-left:${depth * 18 + 4}px">
+        <span class="${dotCls}" style="background:${a.stale ? 'var(--warning)' : st.color}"></span>
+        <span class="agent-name">${escapeHtml(a.name || a.agent_id)}</span>
+        ${a.role ? `<span class="agent-role">${escapeHtml(a.role)}</span>` : ''}
+        <span class="agent-status" style="color:${st.color}">${escapeHtml(st.label)}</span>
+        ${a.stale ? `<span class="agent-stale-badge" title="${seen}">stale</span>` : ''}
+        ${a.model ? `<span class="agent-model">${escapeHtml(a.model)}</span>` : ''}
+        ${seen ? `<span class="agent-seen">${seen}</span>` : ''}
+        ${a.progress ? `<div class="agent-progress">${escapeHtml(a.progress)}</div>` : ''}
+      </div>
+      ${kids.map((k) => node(k, depth + 1)).join('')}
+    `;
+  }
+  return roots.map((r) => node(r, 0)).join('');
+}
+
+async function loadAgentsView() {
+  const view = document.getElementById('agents-view');
+  if (!currentProject) {
+    view.innerHTML = '<div class="empty-state">Select a project to view agents</div>';
+    return;
+  }
+  try {
+    const data = await api(`/api/projects/${currentProject}/agents`);
+    renderAgentsView(data);
+  } catch (err) {
+    view.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderAgentsView(data) {
+  const view = document.getElementById('agents-view');
+  if (!data.tasks || !data.tasks.length) {
+    view.innerHTML = '<div class="empty-state">No agents are working on tasks in this project yet</div>';
+    return;
+  }
+  view.innerHTML = '';
+  for (const t of data.tasks) {
+    const block = document.createElement('div');
+    block.className = 'agent-task-block';
+
+    let summary = Object.entries(t.status_summary || {})
+      .map(([s, n]) => `<span class="agent-dot" style="background:${(AGENT_STATUS[s] || {}).color || 'var(--text-muted)'}"></span>${n} ${s}`)
+      .join('<span class="dot-sep">&middot;</span>');
+    if (t.stale_count) {
+      summary += `<span class="dot-sep">&middot;</span><span class="agent-stale-badge">${t.stale_count} stale</span>`;
+    }
+
+    const head = document.createElement('div');
+    head.className = 'agent-task-head';
+    head.innerHTML = `
+      <span class="task-key">${t.key}</span>
+      <span class="agent-task-title">${escapeHtml(t.title)}</span>
+      ${t.epic_key ? `<span class="epic-tag" style="--epic-c:${epicColor(t.epic_key)}">${t.epic_key}</span>` : ''}
+      <span class="agent-task-summary">${summary}</span>
+    `;
+    head.addEventListener('click', () => openTaskModal(t.key));
+    block.appendChild(head);
+
+    const tree = document.createElement('div');
+    tree.className = 'agent-tree';
+    tree.innerHTML = renderAgentTree(t.agents);
+    block.appendChild(tree);
+    view.appendChild(block);
+  }
 }
 
 // --- Task modal ---
@@ -275,6 +540,21 @@ async function openTaskModal(taskKey) {
     document.getElementById('modal-status').value = task.status;
     document.getElementById('modal-assignee').value = task.assignee || '';
     document.getElementById('modal-priority-select').value = task.priority;
+
+    // Relations: parent task + epic (clickable to browse the hierarchy)
+    const rel = document.getElementById('modal-relations');
+    rel.innerHTML = '';
+    if (task.parent_task_key) {
+      rel.innerHTML += `<span class="relation-link" data-task="${task.parent_task_key}">&#9650; Parent ${task.parent_task_key}</span>`;
+    }
+    if (task.epic_key) {
+      rel.innerHTML += `<span class="relation-link epic" data-epic="${task.epic_key}" style="--epic-c:${epicColor(task.epic_key)}">&#9670; Epic ${task.epic_key}${task.epic_name ? ' · ' + escapeHtml(task.epic_name) : ''}</span>`;
+    }
+    rel.classList.toggle('hidden', !rel.innerHTML);
+    rel.querySelectorAll('.relation-link[data-task]').forEach((el) =>
+      el.addEventListener('click', () => openTaskModal(el.dataset.task)));
+    rel.querySelectorAll('.relation-link[data-epic]').forEach((el) =>
+      el.addEventListener('click', () => { closeModal(); openEpicModal(el.dataset.epic); }));
 
     // Meta
     const meta = document.getElementById('modal-meta');
@@ -307,7 +587,7 @@ async function openTaskModal(taskKey) {
       for (const st of task.subtasks) {
         const color = STATUS_COLORS[st.status] || 'var(--text-muted)';
         subtasksEl.innerHTML += `
-          <div class="subtask-item">
+          <div class="subtask-item clickable" onclick="openTaskModal('${st.key}')">
             <span class="subtask-status" style="background:${color}"></span>
             <span class="task-key">${st.key}</span>
             <span>${escapeHtml(st.title)}</span>
@@ -318,6 +598,16 @@ async function openTaskModal(taskKey) {
       subtasksEl.classList.remove('hidden');
     } else {
       subtasksEl.classList.add('hidden');
+    }
+
+    // Agents working on this task (tree)
+    const agentsEl = document.getElementById('modal-agents');
+    if (task.agents && task.agents.length) {
+      agentsEl.innerHTML = `<h4>Agents (${task.agents.length})</h4><div class="agent-tree">${renderAgentTree(task.agents)}</div>`;
+      agentsEl.classList.remove('hidden');
+    } else {
+      agentsEl.innerHTML = '';
+      agentsEl.classList.add('hidden');
     }
 
     // Attachments

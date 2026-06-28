@@ -71,7 +71,30 @@
     </div>
   </div>
 
+  <nav class="tabs">
+    <button class="tab active" data-view="board">Board</button>
+    <button class="tab" data-view="epics">Epics</button>
+    <button class="tab" data-view="agents">Agents</button>
+  </nav>
+
   <main id="board" class="board"></main>
+  <div id="epics-view" class="epics-view hidden"></div>
+  <div id="agents-view" class="agents-view hidden"></div>
+
+  <!-- Epic detail modal -->
+  <div id="epic-overlay" class="modal-overlay hidden">
+    <div class="modal" id="epic-modal">
+      <div class="modal-header">
+        <span id="epic-modal-key" class="task-key"></span>
+        <span id="epic-modal-status" class="epic-status-pill"></span>
+        <button class="modal-close" id="epic-modal-close">&times;</button>
+      </div>
+      <h2 id="epic-modal-name" style="margin:4px 0 12px"></h2>
+      <div class="epic-progress"><div id="epic-modal-bar" class="epic-progress-fill"></div></div>
+      <div id="epic-modal-count" class="text-muted" style="margin:6px 0 16px"></div>
+      <div id="epic-modal-tasks"></div>
+    </div>
+  </div>
 
   <!-- Task detail modal -->
   <div id="modal-overlay" class="modal-overlay hidden">
@@ -110,6 +133,7 @@
         </select>
         <button id="modal-save" class="btn btn-primary">Save</button>
       </div>
+      <div id="modal-relations" class="modal-relations"></div>
       <div id="modal-meta" class="modal-meta"></div>
       <div id="modal-desc-row" class="editable-row">
         <div id="modal-desc-display" class="desc-display"></div>
@@ -123,6 +147,7 @@
         </div>
       </div>
       <div id="modal-subtasks" class="modal-subtasks hidden"></div>
+      <div id="modal-agents" class="modal-agents hidden"></div>
       <div id="modal-attachments" class="modal-attachments hidden"></div>
       <div class="attachment-upload">
         <label class="btn" for="attachment-input">Attach file</label>

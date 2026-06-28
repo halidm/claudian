@@ -14,6 +14,16 @@ Kanban-style project board MCP server for Claude agent teams. Inspired by Atlass
 - **Labels** - arbitrary tags on tasks
 - **Architecture Decisions** - recorded on tasks
 - **Human Review** - flag tasks needing human review
+- **Agents** - agents working on a task, with status/progress and a parent/child tree. Apps report these via `claudian_report_agent`.
+
+## Epic Rollup
+
+Epics show a **derived status** computed from their tasks (the stored open/closed status is separate and manual):
+- `in_progress` if any task is started (in_progress/review/qa/done) but not all finished
+- `done` only when every task is `done` or `cancelled`
+- `todo` if tasks exist but none started; `empty` if no tasks
+
+Epics get a deterministic color (from their key) shown as a top border + tag on member task cards, and as epic cards on the board (placed by derived status) and in the Epics tab.
 
 ## Storage
 
@@ -49,7 +59,7 @@ Add to your project's `.mcp.json`:
 
 Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 
-## Available Tools (19)
+## Available Tools (24)
 
 ### Projects
 - `claudian_create_project` - Create project with key and name
@@ -72,6 +82,13 @@ Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 - `claudian_add_comment` - Add comment to task
 - `claudian_add_label` / `claudian_remove_label` - Manage task labels
 
+### Agents
+- `claudian_agent_guide` - Self-serve onboarding: what Claudian is + the full agent check-in protocol (when/how to report). Call on agent start. Optional `project_key` for board conventions.
+- `claudian_report_agent` - Register/update an agent on a task (status, progress, parent for tree). Idempotent on `(task, agent_id)` - reuse to push updates.
+- `claudian_list_task_agents` - List agents working on a task (flat; `parent_agent_id` links the tree). Each agent includes `idle_minutes` + derived `stale`.
+- `claudian_agents_board` - List a project's tasks that have agents, with each task's agents + status summary + `stale_count`
+- `claudian_remove_agent` - Remove an agent from a task
+
 ### Board
 - `claudian_board` - View kanban board (filter by assignee/epic/status)
 - `claudian_my_tasks` - List tasks assigned to a specific agent
@@ -85,3 +102,4 @@ Also add `"mcp__claudian__*"` to `permissions.allow` in `.claude/settings.json`.
 4. **Agent** completes work, moves to `review` or requests human review
 5. **Reviewer/QA** validates, moves to `qa` or `done`
 6. Tasks needing human input get flagged with `claudian_request_human_review`
+7. **Agents** working a task report themselves with `claudian_report_agent` (status + progress), reusing their `agent_id` to push updates and setting `parent_agent_id` to form a tree. Watch them live in the web dashboard's **Agents** tab or on the task itself.

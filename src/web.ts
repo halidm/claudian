@@ -112,6 +112,24 @@ app.get("/api/reviews", (_req, res) => {
   res.json(tool.handler(res.locals.db, {}));
 });
 
+app.get("/api/projects/:key/agents", (req, res) => {
+  const tool = tools.find((t) => t.name === "claudian_agents_board")!;
+  try {
+    res.json(tool.handler(res.locals.db, { project_key: req.params.key }));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get("/api/tasks/:key/agents", (req, res) => {
+  const tool = tools.find((t) => t.name === "claudian_list_task_agents")!;
+  try {
+    res.json(tool.handler(res.locals.db, { task_key: req.params.key }));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // --- Attachments ---
 
 const attachDir = path.join(DATA_DIR, "attachments");

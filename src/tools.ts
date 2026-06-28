@@ -22,7 +22,7 @@ const CreateTaskSchema = z.object({
   description: z.string().optional(),
   type: z.enum(["task", "bug", "story", "spike", "subtask"]).default("task"),
   priority: z.enum(["critical", "high", "medium", "low"]).default("medium"),
-  epic_key: z.string().optional().describe("Epic key to attach to"),
+  epic_key: z.string().optional().describe("Epic key (e.g. PEG-1) to group this task under. Set this for any task that is part of a larger feature or initiative."),
   assignee: z.string().optional(),
   labels: z.array(z.string()).optional(),
   parent_task_key: z.string().optional().describe("Parent task key for subtasks"),
@@ -108,6 +108,34 @@ const RemoveLabelSchema = z.object({
   label: z.string(),
 });
 
+const ReportAgentSchema = z.object({
+  task_key: z.string().describe("Task the agent is working on, e.g. PEG-12"),
+  agent_id: z.string().describe("Stable id for this agent, unique within the task (your own id is fine). Reuse it to send progress updates."),
+  name: z.string().optional().describe("Display name for the agent"),
+  role: z.string().optional().describe("Agent role, e.g. orchestrator, coder, reviewer"),
+  status: z.enum(["running", "idle", "waiting", "done", "error"]).optional().describe("Current agent status"),
+  progress: z.string().optional().describe("Freeform current activity / latest progress update"),
+  model: z.string().optional().describe("Model the agent is running, e.g. claude-opus-4-8"),
+  parent_agent_id: z.string().optional().describe("agent_id of the parent agent that spawned this one (omit for root agents)"),
+});
+
+const ListTaskAgentsSchema = z.object({
+  task_key: z.string(),
+});
+
+const AgentsBoardSchema = z.object({
+  project_key: z.string(),
+});
+
+const RemoveAgentSchema = z.object({
+  task_key: z.string(),
+  agent_id: z.string(),
+});
+
+const AgentGuideSchema = z.object({
+  project_key: z.string().optional().describe("Optional project key, to include project-specific conventions"),
+});
+
 // --- Helpers ---
 
 function getProject(db: Database.Database, key: string) {
@@ -126,6 +154,34 @@ function getTask(db: Database.Database, key: string) {
   const t = db.prepare("SELECT * FROM tasks WHERE key = ?").get(key.toUpperCase());
   if (!t) throw new Error(`Task '${key}' not found`);
   return t as any;
+}
+
+// An agent is "stale" when it hasn't checked in for a while and isn't finished —
+// derived from updated_at (which report_agent refreshes on every call), no extra column.
+const STALE_MINUTES = parseInt(process.env.CLAUDIAN_STALE_MINUTES || "10", 10);
+
+const AGENT_SELECT = `id, agent_id, parent_agent_id, name, role, status, progress, model, created_at, updated_at,
+  CAST((julianday('now') - julianday(updated_at)) * 1440 AS INTEGER) AS idle_minutes`;
+
+function markStale(agents: any[]) {
+  return agents.map((a) => ({
+    ...a,
+    stale: a.status !== "done" && a.status !== "error" && (a.idle_minutes ?? 0) >= STALE_MINUTES,
+  }));
+}
+
+// Derive an epic's display status + progress from its task counts.
+// empty (no tasks) | todo (none started) | in_progress (some started) | done (all done/cancelled)
+function epicRollup(counts: { total: number; finished: number; started: number }) {
+  const total = counts.total || 0;
+  const finished = counts.finished || 0;
+  const started = counts.started || 0;
+  let derived_status: string;
+  if (total === 0) derived_status = "empty";
+  else if (finished === total) derived_status = "done";
+  else if (started > 0) derived_status = "in_progress";
+  else derived_status = "todo";
+  return { derived_status, progress: total ? finished / total : 0 };
 }
 
 // --- Tool definitions ---
@@ -163,7 +219,7 @@ export const tools: ToolDef[] = [
   // --- Epics ---
   {
     name: "claudian_create_epic",
-    description: "Create an epic under a project.",
+    description: "Create an epic to group related tasks under a project. Use this FIRST for any multi-step feature, initiative, or bug cluster, then attach tasks with the returned epic key (e.g. PEG-1) via each task's epic_key. Epics roll up status from their tasks and make the work visible as a unit. Keep each epic small and themed around one outcome.",
     schema: CreateEpicSchema,
     handler(db, args) {
       const { project_key, name, description } = CreateEpicSchema.parse(args);
@@ -176,12 +232,23 @@ export const tools: ToolDef[] = [
   },
   {
     name: "claudian_list_epics",
-    description: "List epics for a project.",
+    description: "List epics for a project with a rolled-up status derived from their tasks (in_progress if any task is started, done only when all tasks are done/cancelled) and a progress fraction.",
     schema: ListEpicsSchema,
     handler(db, args) {
       const { project_key } = ListEpicsSchema.parse(args);
       const project = getProject(db, project_key);
-      return db.prepare("SELECT * FROM epics WHERE project_id = ? ORDER BY created_at").all(project.id);
+      const rows = db.prepare(`
+        SELECT e.*,
+          COUNT(t.id) AS total,
+          SUM(CASE WHEN t.status IN ('done', 'cancelled') THEN 1 ELSE 0 END) AS finished,
+          SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_count,
+          SUM(CASE WHEN t.status IN ('in_progress', 'review', 'qa', 'done') THEN 1 ELSE 0 END) AS started
+        FROM epics e LEFT JOIN tasks t ON t.epic_id = e.id
+        WHERE e.project_id = ?
+        GROUP BY e.id
+        ORDER BY e.created_at
+      `).all(project.id) as any[];
+      return rows.map((r) => ({ ...r, ...epicRollup(r) }));
     },
   },
   {
@@ -205,7 +272,7 @@ export const tools: ToolDef[] = [
   // --- Tasks ---
   {
     name: "claudian_create_task",
-    description: "Create a new task (task, bug, story, spike, subtask) in a project. Optionally attach to an epic, set assignee, labels, parent task, architecture decision, or flag for human review.",
+    description: "Create a new task (task, bug, story, spike, subtask) in a project. Strongly prefer attaching it to an epic via epic_key whenever it is part of a larger feature or initiative (create the epic first with claudian_create_epic) so work stays organized and rolls up. Use parent_task_key to nest a subtask under a task. Optionally set assignee, labels, architecture decision, or flag for human review.",
     schema: CreateTaskSchema,
     handler(db, args) {
       const parsed = CreateTaskSchema.parse(args);
@@ -249,7 +316,16 @@ export const tools: ToolDef[] = [
       const labels = db.prepare("SELECT label FROM task_labels WHERE task_id = ?").all(task.id).map((r: any) => r.label);
       const subtasks = db.prepare("SELECT key, title, status, assignee FROM tasks WHERE parent_task_id = ? ORDER BY created_at").all(task.id);
       const attachments = db.prepare("SELECT id, filename, original_name, mime_type, size, uploaded_by, created_at FROM task_attachments WHERE task_id = ? ORDER BY created_at").all(task.id);
-      return { ...task, comments, labels, subtasks, attachments };
+      const agents = markStale(db.prepare(`SELECT ${AGENT_SELECT} FROM task_agents WHERE task_id = ? ORDER BY created_at`).all(task.id) as any[]);
+      const epic = task.epic_id ? db.prepare("SELECT key, name FROM epics WHERE id = ?").get(task.epic_id) as any : null;
+      const parent = task.parent_task_id ? db.prepare("SELECT key FROM tasks WHERE id = ?").get(task.parent_task_id) as any : null;
+      return {
+        ...task,
+        epic_key: epic?.key ?? null,
+        epic_name: epic?.name ?? null,
+        parent_task_key: parent?.key ?? null,
+        comments, labels, subtasks, attachments, agents,
+      };
     },
   },
   {
@@ -392,7 +468,9 @@ export const tools: ToolDef[] = [
     handler(db, args) {
       const { project_key, assignee, epic_key, status } = ListBoardSchema.parse(args);
       const project = getProject(db, project_key);
-      let sql = `SELECT t.key, t.title, t.type, t.status, t.priority, t.assignee, t.reviewer, t.requires_human_review, e.key as epic_key
+      let sql = `SELECT t.key, t.title, t.type, t.status, t.priority, t.assignee, t.reviewer, t.requires_human_review,
+                        e.key as epic_key, e.name as epic_name,
+                        (SELECT COUNT(*) FROM task_agents a WHERE a.task_id = t.id) as agent_count
                  FROM tasks t LEFT JOIN epics e ON t.epic_id = e.id
                  WHERE t.project_id = ?`;
       const params: any[] = [project.id];
@@ -447,6 +525,122 @@ export const tools: ToolDef[] = [
         WHERE t.requires_human_review = 1 AND t.status != 'done' AND t.status != 'cancelled'
         ORDER BY t.created_at
       `).all();
+    },
+  },
+
+  // --- Agents ---
+  {
+    name: "claudian_agent_guide",
+    description: "Read this when you start working inside a Claudian-tracked project. Returns what Claudian is (from an agent's point of view) and the full agent check-in protocol: when and how to report your lifecycle, progress, and sub-agent tree via claudian_report_agent. Safe and cheap to call on every agent start. Pass project_key for project-specific board conventions.",
+    schema: AgentGuideSchema,
+    handler(db, args) {
+      const { project_key } = AgentGuideSchema.parse(args);
+      let project: any = null;
+      if (project_key) {
+        try { project = getProject(db, project_key); } catch { project = null; }
+      }
+      // Phase 3 will make this per-project (agent_lifecycle_mode). Default: orchestrator owns columns.
+      const board_columns =
+        "The orchestrator/admin that spawned you owns task column moves (backlog -> todo -> in_progress -> review -> qa -> done). You report your AGENT ROW only via claudian_report_agent — do not call claudian_move_task unless you ARE the orchestrator. Agent rows ('who is working, how is it going') and task columns ('board lifecycle') are separate planes.";
+      return {
+        claudian:
+          "Claudian is the shared Kanban board and live agent registry your humans watch. Reporting yourself makes your progress, status, and place in the agent tree visible on the board in real time.",
+        you_are:
+          "Your orchestrator gives you three dynamic values at spawn: your task_key, your own agent_id (stable, reuse it on every call), and your parent_agent_id (the agent that spawned you; omit if you are a root agent).",
+        protocol: [
+          "START  -> claudian_report_agent(task_key, agent_id, name=<your role>, parent_agent_id, status='running', progress='<what you are starting>')",
+          "DURING -> re-call claudian_report_agent with the SAME agent_id (idempotent) at each meaningful checkpoint and BEFORE any long-running operation; refresh progress + status. Timely, not noisy: major steps only.",
+          "BLOCKED -> status='waiting' (needs another agent / a decision / a stop-condition) or 'error' (failed). Put the blocker in 'progress', then hand back to your spawner. Do NOT silently work around a stop-condition.",
+          "FINISH -> status='done' (or 'error'), progress='<final summary>'.",
+          "Always reuse the SAME agent_id on every call so updates land on one row.",
+        ],
+        short_task_note:
+          "Calibrate to the work: for a short, self-contained task a START and a FINISH report are enough — don't force mid-task chatter. For long or multi-step work, check in at each major step so a watching human (and staleness detection) can see you're alive.",
+        statuses: ["running", "idle", "waiting", "done", "error"],
+        board_columns,
+        project: project ? { key: project.key, name: project.name } : null,
+      };
+    },
+  },
+  {
+    name: "claudian_report_agent",
+    description: "Report or update an agent working on a task so humans can watch progress live. Call it (1) when an agent STARTS work (status 'running'), (2) as work advances — re-call with the same task_key + agent_id to refresh the 'progress' note and 'status' (major steps; for a short task start+finish is enough), and (3) when it FINISHES ('done') or FAILS ('error'). Idempotent: same task_key + agent_id updates the existing agent. Set parent_agent_id to the spawning agent's agent_id to build the sub-agent tree. Status: running, idle, waiting, done, error. New here? Call claudian_agent_guide first for the full protocol.",
+    schema: ReportAgentSchema,
+    handler(db, args) {
+      const parsed = ReportAgentSchema.parse(args);
+      const task = getTask(db, parsed.task_key);
+      const existing = db.prepare("SELECT * FROM task_agents WHERE task_id = ? AND agent_id = ?").get(task.id, parsed.agent_id) as any;
+      if (existing) {
+        const sets: string[] = ["updated_at = datetime('now')"];
+        const vals: any[] = [];
+        if (parsed.name !== undefined) { sets.push("name = ?"); vals.push(parsed.name); }
+        if (parsed.role !== undefined) { sets.push("role = ?"); vals.push(parsed.role); }
+        if (parsed.status !== undefined) { sets.push("status = ?"); vals.push(parsed.status); }
+        if (parsed.progress !== undefined) { sets.push("progress = ?"); vals.push(parsed.progress); }
+        if (parsed.model !== undefined) { sets.push("model = ?"); vals.push(parsed.model); }
+        if (parsed.parent_agent_id !== undefined) { sets.push("parent_agent_id = ?"); vals.push(parsed.parent_agent_id); }
+        vals.push(existing.id);
+        db.prepare(`UPDATE task_agents SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
+        return { task_key: task.key, agent_id: parsed.agent_id, updated: true };
+      }
+      const id = uuid();
+      db.prepare(`
+        INSERT INTO task_agents (id, task_id, agent_id, parent_agent_id, name, role, status, progress, model)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, task.id, parsed.agent_id, parsed.parent_agent_id ?? null,
+        parsed.name ?? parsed.agent_id, parsed.role ?? null,
+        parsed.status ?? "running", parsed.progress ?? null, parsed.model ?? null
+      );
+      return { task_key: task.key, agent_id: parsed.agent_id, created: true };
+    },
+  },
+  {
+    name: "claudian_list_task_agents",
+    description: "List all agents working on a task (flat list; parent_agent_id links them into a tree).",
+    schema: ListTaskAgentsSchema,
+    handler(db, args) {
+      const { task_key } = ListTaskAgentsSchema.parse(args);
+      const task = getTask(db, task_key);
+      return markStale(db.prepare(`SELECT ${AGENT_SELECT} FROM task_agents WHERE task_id = ? ORDER BY created_at`).all(task.id) as any[]);
+    },
+  },
+  {
+    name: "claudian_agents_board",
+    description: "List every task in a project that has agents working on it, each with its agents and a status summary. Powers the Agents view.",
+    schema: AgentsBoardSchema,
+    handler(db, args) {
+      const { project_key } = AgentsBoardSchema.parse(args);
+      const project = getProject(db, project_key);
+      const tasks = db.prepare(`
+        SELECT DISTINCT t.id, t.key, t.title, t.status, t.assignee, e.key as epic_key
+        FROM tasks t
+        JOIN task_agents a ON a.task_id = t.id
+        LEFT JOIN epics e ON t.epic_id = e.id
+        WHERE t.project_id = ?
+        ORDER BY t.updated_at DESC
+      `).all(project.id) as any[];
+      const getAgents = db.prepare(`SELECT ${AGENT_SELECT} FROM task_agents WHERE task_id = ? ORDER BY created_at`);
+      const result = tasks.map((t) => {
+        const agents = markStale(getAgents.all(t.id) as any[]);
+        const summary: Record<string, number> = {};
+        for (const a of agents) summary[a.status] = (summary[a.status] || 0) + 1;
+        const stale_count = agents.filter((a) => a.stale).length;
+        const { id, ...rest } = t;
+        return { ...rest, agents, agent_count: agents.length, stale_count, status_summary: summary };
+      });
+      return { project_key: project.key, project: project.name, tasks: result };
+    },
+  },
+  {
+    name: "claudian_remove_agent",
+    description: "Remove an agent from a task (e.g. when it is fully decommissioned).",
+    schema: RemoveAgentSchema,
+    handler(db, args) {
+      const { task_key, agent_id } = RemoveAgentSchema.parse(args);
+      const task = getTask(db, task_key);
+      db.prepare("DELETE FROM task_agents WHERE task_id = ? AND agent_id = ?").run(task.id, agent_id);
+      return { task_key: task.key, agent_id, removed: true };
     },
   },
 ];

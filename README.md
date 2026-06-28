@@ -7,8 +7,11 @@ Agents interact via MCP tools. Humans monitor via the web dashboard.
 ## Features
 
 - **Projects, Epics, Tasks** - full hierarchy with types (task, bug, story, spike, subtask)
+- **Epic rollups** - epics get a derived status (in progress until all tasks done) plus a color, top-border + tag on member cards, and a dedicated Epics tab to browse epic → task → subtask
 - **Kanban workflow** - backlog, todo, in_progress, review, qa, done, cancelled
-- **MCP server** - 19 tools for agent interaction (create, move, assign, comment, review)
+- **Agent tracking** - apps report which agents are on a task (status, progress, parent/child tree); watch them live in the Agents tab, with stale-agent detection
+- **Self-onboarding** - the MCP server's `instructions` and a `claudian_agent_guide` tool teach any connecting agent the check-in protocol with zero per-project wiring
+- **MCP server** - 24 tools for agent interaction (create, move, assign, comment, review, report agents)
 - **Web dashboard** - drag-and-drop board with filters, task detail modal, reviews panel
 - **Human review flags** - agents can flag tasks requiring your attention
 - **Architecture decisions** - recorded directly on tasks
@@ -52,8 +55,11 @@ claudian web
 ```
 
 Opens at `http://localhost:3737`. Features:
-- Kanban board with drag-and-drop between columns
-- Task detail modal with inline editing, comments, attachments
+- **Board / Epics / Agents** tabs
+- Kanban board with drag-and-drop between columns; epic cards roll up by status
+- Epics tab to browse the epic → task → subtask hierarchy
+- Agents tab showing each task's live agent tree (status + progress)
+- Task detail modal with inline editing, comments, attachments, parent/epic links, and its agent tree
 - Filter by project, epic, assignee
 - Pending human reviews panel
 - Auto-refreshes every 10 seconds
@@ -64,3 +70,4 @@ Opens at `http://localhost:3737`. Features:
 |---|---|---|
 | `CLAUDIAN_DATA_DIR` | `~/.claudian` | Database directory |
 | `CLAUDIAN_PORT` | `3737` | Web dashboard port |
+| `CLAUDIAN_STALE_MINUTES` | `10` | Minutes without a check-in before an active agent is flagged stale |
